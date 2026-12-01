@@ -1,23 +1,8 @@
 #include "combat.h"
 
+#include "rng.h"
+
 #include <stdbool.h>
-
-enum {
-    MAGE_DEATH_DAMAGE = 99,   /* 法师普攻触发死亡类型时的伤害 */
-    MAGE_PITY_ATTACKS = 100   /* 一场战斗内第几次普攻必定触发死亡 */
-};
-
-/* 固定算法的伪随机数，保证同一个 --seed 在不同平台上得到相同结果。 */
-static uint32_t next_random(uint32_t *state)
-{
-    *state = (uint32_t)((uint64_t)*state * UINT64_C(1664525) + UINT64_C(1013904223));
-    return *state;
-}
-
-static int percent_roll(uint32_t *state)
-{
-    return (int)((next_random(state) >> 16) % 100u) + 1;
-}
 
 static bool is_party(size_t actor_id)
 {
@@ -44,15 +29,16 @@ static void apply_damage(Character *target, int amount)
 }
 
 /*
- * 物理伤害：攻击高于防御时按差值扣血；防御高出 51~70 时反噬 50%，
- * 高出 71 以上时反噬 70%。反噬直接扣血，不再经过防御。
+ * 物理伤害（斩击 / 打击）：
+ * - 攻击 > 防御：扣血 = 攻击 - 防御
+ * - 防御高出攻击 51~70：反噬差值的一半；高出 >= 71：反噬 70%
  */
-static int physical_damage(int damage, int defense, int *recoil)
+static int physical_damage(int power, int defense, int *recoil)
 {
-    if (damage > defense) {
-        return damage - defense;
+    if (power > defense) {
+        return power - defense;
     }
-    int gap = defense - damage;
+    int gap = defense - power;
     if (gap >= 71) {
         *recoil = gap * 7 / 10;
     } else if (gap >= 51) {
@@ -61,94 +47,47 @@ static int physical_damage(int damage, int defense, int *recoil)
     return 0;
 }
 
-/* 法术伤害：魔抗 0 视为全额，1~98 作除数向下取整，99 免疫。 */
-static int spell_damage(int damage, int magic_resist)
+/*
+ * 法术伤害：
+ * - 魔抗 0：全额伤害
+ * - 魔抗 1~98：伤害 / 魔抗（向下取整）
+ * - 魔抗 99：免疫，并由调用方计算反弹
+ */
+static int spell_damage(int power, int magic_resist)
 {
     if (magic_resist >= 99) {
         return 0;
     }
     if (magic_resist <= 0) {
-        return damage;
+        return power;
     }
-    return damage / magic_resist;
+    return power / magic_resist;
 }
 
-/* 魔抗 99 的反弹伤害，只反弹一次；施法者也是 99 时固定 1 点。 */
-static int reflected_damage(int damage, int magic_resist)
+/* 魔抗 99 的反弹伤害（反弹原法术伤害的 30%，只反弹一次）。 */
+static int reflected_damage(int power, int actor_magic_resist)
 {
-    int reflected = damage * 3 / 10;
-    if (magic_resist >= 99) {
+    int reflected = power * 3 / 10;
+    if (actor_magic_resist >= 99) {
         return 1;
     }
-    if (magic_resist <= 0) {
+    if (actor_magic_resist <= 0) {
         return reflected;
     }
-    return reflected / magic_resist;
+    return reflected / actor_magic_resist;
 }
 
-/*
- * 法师普攻的真随机：1% 死亡（99 点），其余斩击/打击各 49.5%。
- * 不在概率上做保底，只额外记录本场普攻次数，第 100 次强制死亡。
- */
-static DamageType roll_mage_attack(Combat *combat, size_t actor_id, int *damage)
-{
-    ++combat->normal_attacks[actor_id];
-    uint32_t roll = next_random(combat->random_state) % 200u;
-    if (roll < 2u || combat->normal_attacks[actor_id] >= MAGE_PITY_ATTACKS) {
-        combat->normal_attacks[actor_id] = 0;
-        *damage = MAGE_DEATH_DAMAGE;
-        return DAMAGE_DEATH;
-    }
-    *damage = 1;
-    return roll < 101u ? DAMAGE_SLASH : DAMAGE_BLUNT;
-}
-
-/* 幸运值 n 即 n% 概率先手，99 视为必定先手。 */
-static bool luck_wins(Combat *combat, size_t actor_id)
-{
-    int luck = combat_actor(combat, actor_id)->luck;
-    if (luck >= 99) {
-        return true;
-    }
-    return percent_roll(combat->random_state) <= luck;
-}
-
-/*
- * 同速同幸运的角色已按编号排列，队员在怪物前。
- * 跨队时按编号为队员掷骰，将未掷中的队员依次移到怪物后。
- */
-static void order_equal_luck(Combat *combat, size_t *ids, size_t count)
-{
-    if (!is_party(ids[0]) || is_party(ids[count - 1])) {
-        return;
-    }
-
-    size_t losers[PARTY_SIZE];
-    size_t loser_count = 0;
-    size_t read_index = 0;
-    size_t write_index = 0;
-    while (read_index < count && is_party(ids[read_index])) {
-        size_t actor_id = ids[read_index++];
-        if (luck_wins(combat, actor_id)) {
-            ids[write_index++] = actor_id;
-        } else {
-            losers[loser_count++] = actor_id;
-        }
-    }
-    while (read_index < count) {
-        ids[write_index++] = ids[read_index++];
-    }
-    for (size_t index = 0; index < loser_count; ++index) {
-        ids[write_index++] = losers[index];
-    }
-}
+/* ===================== 数组二叉大顶堆：行动顺序调度 ===================== */
 
 typedef struct {
     size_t ids[MAX_COMBATANTS];
     size_t count;
 } OrderHeap;
 
-/* 大顶堆的比较规则：速度高的先，同速幸运高的先，再按编号稳定。 */
+/*
+ * 大顶堆优先级比较：
+ * 第一关键字：速度降序；第二关键字：幸运降序；第三关键字：编号升序（保证同队顺序稳定）。
+ */
 static bool acts_before(Combat *combat, size_t first, size_t second)
 {
     const Character *left = combat_actor(combat, first);
@@ -162,6 +101,7 @@ static bool acts_before(Combat *combat, size_t first, size_t second)
     return first < second;
 }
 
+/* 入堆（上浮 sift-up），单次时间复杂度 O(log n)。 */
 static void heap_push(Combat *combat, OrderHeap *heap, size_t actor_id)
 {
     size_t index = heap->count++;
@@ -176,6 +116,7 @@ static void heap_push(Combat *combat, OrderHeap *heap, size_t actor_id)
     heap->ids[index] = actor_id;
 }
 
+/* 弹出堆顶（下沉 sift-down），单次时间复杂度 O(log n)。 */
 static size_t heap_pop(Combat *combat, OrderHeap *heap)
 {
     size_t first = heap->ids[0];
@@ -198,6 +139,48 @@ static size_t heap_pop(Combat *combat, OrderHeap *heap)
     return first;
 }
 
+/* 幸运值 n 表示 n% 概率先手，99 视为必先。 */
+static bool luck_wins(Combat *combat, size_t actor_id)
+{
+    int luck = combat_actor(combat, actor_id)->luck;
+    if (luck >= 99) {
+        return true;
+    }
+    return rng_percent(combat->random_state) <= luck;
+}
+
+/*
+ * 对“同速度且同幸运”的一段区间做跨队先攻裁决：
+ * 大顶堆弹出后队员编号小于怪物，因此队员全在前半段；
+ * 逐个为队员掷骰，未掷中的队员移到本组怪物之后。
+ */
+static void order_equal_luck(Combat *combat, size_t *ids, size_t count)
+{
+    if (!is_party(ids[0]) || is_party(ids[count - 1])) {
+        return;
+    }
+
+    size_t losers[PARTY_SIZE];
+    size_t loser_count = 0;
+    size_t read_index = 0;
+    size_t write_index = 0;
+    while (read_index < count && is_party(ids[read_index])) {
+        size_t actor_id = ids[read_index++];
+        if (luck_wins(combat, actor_id)) {
+            ids[write_index++] = actor_id;
+        } else {
+            losers[loser_count++] = actor_id;
+        }
+    }
+    while (read_index < count) {
+        ids[write_index++] = ids[read_index++];
+    }
+    for (size_t i = 0; i < loser_count; ++i) {
+        ids[write_index++] = losers[i];
+    }
+}
+
+/* 构造本场战斗的完整先攻队列：建堆 + 逐个弹出 O(n log n)，随后线性扫同速同幸运组 O(n)。 */
 static void build_turn_order(Combat *combat)
 {
     OrderHeap heap = {0};
@@ -241,19 +224,20 @@ void combat_start(Combat *combat, Party *party, const Encounter *encounter,
         .monster_count = encounter->count,
         .random_state = random_state
     };
-    for (size_t index = 0; index < encounter->count; ++index) {
-        combat->monsters[index] = encounter->monsters[index];
+    for (size_t i = 0; i < encounter->count; ++i) {
+        combat->monsters[i] = encounter->monsters[i];
     }
     build_turn_order(combat);
 }
 
+/* 怪物目标选择（贪心策略）：始终攻击当前生命值最低的存活队员，同血量按队员编号。 */
 size_t combat_monster_target(const Combat *combat)
 {
     size_t target = PARTY_SIZE;
-    for (size_t index = 0; index < PARTY_SIZE; ++index) {
-        int hp = combat->party->members[index].hp;
+    for (size_t i = 0; i < PARTY_SIZE; ++i) {
+        int hp = combat->party->members[i].hp;
         if (hp > 0 && (target == PARTY_SIZE || hp < combat->party->members[target].hp)) {
-            target = index;
+            target = i;
         }
     }
     return target;
@@ -264,14 +248,15 @@ CombatResult combat_result(const Combat *combat)
     if (combat_monster_target(combat) == PARTY_SIZE) {
         return COMBAT_DEFEAT;
     }
-    for (size_t index = 0; index < combat->monster_count; ++index) {
-        if (combat->monsters[index].hp > 0) {
+    for (size_t i = 0; i < combat->monster_count; ++i) {
+        if (combat->monsters[i].hp > 0) {
             return COMBAT_ACTIVE;
         }
     }
     return COMBAT_VICTORY;
 }
 
+/* 循环推进到下一个存活的行动者，跳过已倒地单位。 */
 static void advance_turn(Combat *combat)
 {
     for (size_t step = 0; step < combat->turn_count; ++step) {
@@ -288,21 +273,15 @@ AttackResult combat_attack(Combat *combat, size_t target_id)
     Character *actor = combat_actor(combat, actor_id);
     Character *target = combat_actor(combat, target_id);
     AttackResult result = {.type = actor->damage_type};
-    int power = result.type == DAMAGE_SPELL ? actor->magic : actor->strength;
 
-    if (actor->job == JOB_MAGE) {
-        result.type = roll_mage_attack(combat, actor_id, &power);
-    }
-
-    if (result.type == DAMAGE_DEATH) {
-        result.damage = power;
-    } else if (result.type == DAMAGE_SPELL) {
+    if (result.type == DAMAGE_SPELL) {
+        int power = actor->magic;
         result.damage = spell_damage(power, target->magic_resist);
         if (target->magic_resist >= 99) {
             result.reflected = reflected_damage(power, actor->magic_resist);
         }
     } else {
-        result.damage = physical_damage(power, target->defense, &result.recoil);
+        result.damage = physical_damage(actor->strength, target->defense, &result.recoil);
     }
 
     apply_damage(target, result.damage);

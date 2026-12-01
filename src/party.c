@@ -2,25 +2,27 @@
 
 #include <stdbool.h>
 
-/* HP/SP 的数值仍在调整中，先沿用原版的 28/23/20 与占位 SP。 */
+/*
+ * 冒险小队初始配置：
+ * - 战士：高血高防，打击物理攻击
+ * - 游侠：高速度高机动，斩击物理攻击
+ * - 法师：法术攻击（使用魔力对抗目标魔抗），保留清晰的职业差异
+ */
 static const Character party_members[PARTY_SIZE] = {
     {
-        .name = "战士", .job = JOB_WARRIOR, .damage_type = DAMAGE_BLUNT,
-        .hp = 28, .sp = 10, .defense = 6, .magic_resist = 4,
-        .strength = 9, .speed = 6, .magic = 2, .luck = 30,
-        .reputation = 10, .skills = NULL, .skill_count = 0
+        .name = "战士", .damage_type = DAMAGE_BLUNT,
+        .hp = 34, .defense = 6, .magic_resist = 4,
+        .strength = 9, .speed = 6, .magic = 0, .luck = 30
     },
     {
-        .name = "游侠", .job = JOB_RANGER, .damage_type = DAMAGE_SLASH,
-        .hp = 23, .sp = 10, .defense = 4, .magic_resist = 3,
-        .strength = 8, .speed = 12, .magic = 3, .luck = 45,
-        .reputation = 10, .skills = NULL, .skill_count = 0
+        .name = "游侠", .damage_type = DAMAGE_SLASH,
+        .hp = 28, .defense = 4, .magic_resist = 3,
+        .strength = 8, .speed = 12, .magic = 0, .luck = 45
     },
     {
-        .name = "法师", .job = JOB_MAGE, .damage_type = DAMAGE_SLASH,
-        .hp = 20, .sp = 20, .defense = 2, .magic_resist = 6,
-        .strength = 3, .speed = 9, .magic = 15, .luck = 60,
-        .reputation = 10, .skills = NULL, .skill_count = 0
+        .name = "法师", .damage_type = DAMAGE_SPELL,
+        .hp = 24, .defense = 2, .magic_resist = 6,
+        .strength = 0, .speed = 9, .magic = 12, .luck = 60
     }
 };
 
@@ -34,18 +36,13 @@ bool character_stats_valid(const Character *character)
     if (character->name == NULL) {
         return false;
     }
-    if (character->skill_count > 0 && character->skills == NULL) {
-        return false;
-    }
     return stat_in_range(character->hp) &&
-           stat_in_range(character->sp) &&
            stat_in_range(character->defense) &&
            stat_in_range(character->magic_resist) &&
            stat_in_range(character->strength) &&
            stat_in_range(character->speed) &&
            stat_in_range(character->magic) &&
-           stat_in_range(character->luck) &&
-           stat_in_range(character->reputation);
+           stat_in_range(character->luck);
 }
 
 bool party_init(Party *party)
@@ -68,8 +65,6 @@ const char *damage_type_text(DamageType type)
         return "打击";
     case DAMAGE_SPELL:
         return "法术";
-    case DAMAGE_DEATH:
-        return "死亡";
     }
     return "未知";
 }

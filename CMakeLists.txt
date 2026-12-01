@@ -3,6 +3,7 @@ project(DSAC_DND LANGUAGES C)
 
 add_executable(dnd
     src/main.c
+    src/rng.c
     src/dungeon.c
     src/combat.c
     src/loot.c

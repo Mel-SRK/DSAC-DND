@@ -12,6 +12,11 @@ bool loot_init(LootLedger *ledger, size_t capacity)
     return ledger->items != NULL;
 }
 
+/*
+ * 稳定的直接插入排序（按战利品价值从高到低排列）：
+ * - 时间复杂度 O(b^2)，空间复杂度 O(1)
+ * - 价值相同时保持原有先后顺序（稳定性）
+ */
 static void sort_by_value(LootItem *items, size_t count)
 {
     for (size_t index = 1; index < count; ++index) {

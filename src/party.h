@@ -4,37 +4,33 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "skill.h"
-
 enum { PARTY_SIZE = 3 };
 
-/* 职业决定普通攻击的结算方式：法师的平砍有独立的伤害与保底规则。 */
+/*
+ * 简化后的伤害类型：
+ * - 斩击 / 打击：物理伤害，受目标防御影响
+ * - 法术：魔法伤害，受目标魔抗影响
+ */
 typedef enum {
-    JOB_WARRIOR,
-    JOB_RANGER,
-    JOB_MAGE,
-    JOB_MONSTER
-} CharacterJob;
+    DAMAGE_SLASH,
+    DAMAGE_BLUNT,
+    DAMAGE_SPELL
+} DamageType;
 
 /*
- * 角色数值。除 name/job/damage_type/skills 外，所有数值都必须落在 0-99，
- * 由 character_stats_valid() 在初始化时校验。
+ * 角色核心数值（已移除未使用的技能表、SP 与声望字段，保留的每一项都参与战斗计算）。
+ * 所有数值均须落在 [0, 99]，由 character_stats_valid() 在初始化时校验。
  */
 typedef struct {
     const char *name;
-    CharacterJob job;
-    DamageType damage_type; /* 普通攻击的伤害属性 */
-    int hp;
-    int sp;
-    int defense;       /* 防御值：物理伤害的减伤 */
-    int magic_resist;  /* 魔抗：法术伤害的除数，99 为免疫并反弹 */
-    int strength;      /* 力量：普通攻击伤害 */
-    int speed;         /* 速度：决定行动顺序 */
-    int magic;         /* 魔力：法术伤害 */
-    int luck;          /* 幸运：同速时的先攻判定 */
-    int reputation;    /* 声望：暂未参与计算 */
-    const Skill *skills;
-    size_t skill_count;
+    DamageType damage_type; /* 攻击时的伤害类型 */
+    int hp;                 /* 生命值 */
+    int defense;            /* 防御：物理减伤，高出过多时触发反噬 */
+    int magic_resist;       /* 魔抗：法术伤害除数，99 时免疫并反弹 */
+    int strength;           /* 力量：物理攻击基础伤害 */
+    int speed;              /* 速度：大顶堆先攻排序的第一关键字 */
+    int magic;              /* 魔力：法术攻击基础伤害 */
+    int luck;               /* 幸运：同速时的第二关键字与跨队掷骰概率 */
 } Character;
 
 typedef struct {
